@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 /**
- * Runs a project's tests on a VM of its own. Every test starts from a fresh copy of the project, so no test sees
- * what another left behind; the target's "before each test" hat runs first. The runner steps the VM one frame at a
- * time in the interpreter and collects the records the TurboWarp-Test extension emits.
+ * Runs a project's tests on a VM of its own. Every test starts from a fresh copy of the project and runs the
+ * target's "before each test" hat first. The runner steps the VM in the interpreter and collects assertions.
  *
  * The VM must be one the runner drives alone: not the editor's, and with its frame loop stopped.
  */
 import {ASSERTION_EVENT, captureTestBuilds, type AssertionRecord, type TestBuildIdentity} from './protocol.ts';
-import {discoverTests, type DiscoveredTest} from './test-discovery.ts';
+import {discoverTests, type DiscoveredTest, type TestDiscovery} from './test-discovery.ts';
 
 export interface RunnerTarget {
     id: string;
@@ -103,6 +102,42 @@ const nextTask = () => new Promise<void>(resolve => {
 const copyOf = (project: ArrayBuffer | string | object) =>
     project instanceof ArrayBuffer ? project.slice(0) : typeof project === 'string' ? project : structuredClone(project);
 
+interface SelectedTest {
+    test: DiscoveredTest;
+    setup?: string;
+    duplicateSetup: boolean;
+}
+
+function assertIdle(vm: RunnerVM) {
+    if (vm.runtime.frameLoop?.running) {
+        throw new Error('The test VM must not run its frame loop; the runner steps it.');
+    }
+}
+
+/** @internal */
+export async function discoverVmTests(vm: RunnerVM, project: RunTestsOptions['project'], signal?: AbortSignal) {
+    assertIdle(vm);
+    signal?.throwIfAborted();
+    await vm.loadProject(copyOf(project));
+    signal?.throwIfAborted();
+    // The optimized serializer changes block IDs, which the editor uses to mark assertion failures.
+    return discoverTests(vm.toJSON(undefined, {allowOptimization: false}));
+}
+
+/** @internal */
+export function selectTests({tests, setups, duplicateSetups}: TestDiscovery, only?: readonly string[]): SelectedTest[] {
+    const selected = only ? only.map(address => {
+        const test = tests.find(candidate => candidate.address === address);
+        if (!test) throw new Error(`No test at ${address}.`);
+        return test;
+    }) : tests;
+    return selected.map(test => ({
+        test,
+        setup: Object.hasOwn(setups, test.target) ? setups[test.target] : undefined,
+        duplicateSetup: Object.hasOwn(duplicateSetups, test.target)
+    }));
+}
+
 function findTarget(vm: RunnerVM, name: string): RunnerTarget | undefined {
     return vm.runtime.targets.find(target => target.isOriginal && target.getName() === name);
 }
@@ -125,8 +160,12 @@ async function runScript(vm: RunnerVM, topBlockId: string, target: RunnerTarget,
     return null;
 }
 
-async function runOne(vm: RunnerVM, options: RunTestsOptions, test: DiscoveredTest,
-    setups: Record<string, string>, duplicateSetups: Record<string, string[]>): Promise<TestResult> {
+/** @internal */
+export async function runTestCase(vm: RunnerVM,
+    options: Pick<RunTestsOptions, 'project' | 'frameLimit' | 'signal' | 'builds' | 'getLoadedBuilds'>,
+    {test, setup, duplicateSetup}: SelectedTest): Promise<TestResult> {
+    assertIdle(vm);
+    options.signal?.throwIfAborted();
     const started = performance.now();
     const assertions: AssertionRecord[] = [];
     let builds: readonly TestBuildIdentity[] | undefined;
@@ -135,11 +174,10 @@ async function runOne(vm: RunnerVM, options: RunTestsOptions, test: DiscoveredTe
         durationMs: performance.now() - started,
         ...(builds === undefined ? {} : {builds})
     });
-    if (duplicateSetups[test.target]) {
+    if (duplicateSetup) {
         return finish('error', 0, 'duplicate-setups', `${test.target} has more than one "before each test" hat.`);
     }
     const frameLimit = options.frameLimit ?? DEFAULT_FRAME_LIMIT;
-    const setup = setups[test.target];
     const scripts = new Set([test.blockId, ...(setup ? [setup] : [])]);
     const listener = (record: AssertionRecord) => {
         if (record.topBlockId && scripts.has(record.topBlockId)) assertions.push(record);
@@ -185,26 +223,20 @@ export async function runTests(options: RunTestsOptions): Promise<TestRunReport>
     const project = copyOf(options.project);
     options = {...options, project, builds};
     const {vm} = options;
-    if (vm.runtime.frameLoop?.running) {
-        throw new Error('The test VM must not run its frame loop; the runner steps it.');
-    }
-    await vm.loadProject(copyOf(options.project));
-    // Without the optimization the serializer keeps the block IDs the loaded project has; with it, TurboWarp renumbers
-    // block IDs by how often they are referenced, and the tests' IDs would not match the blocks that report.
-    const {tests, setups, duplicateSetups} = discoverTests(vm.toJSON(undefined, {allowOptimization: false}));
-    const selected = options.only ? options.only.map(address => {
-        const test = tests.find(candidate => candidate.address === address);
-        if (!test) throw new Error(`No test at ${address}.`);
-        return test;
-    }) : tests;
+    const discovery = await discoverVmTests(vm, project, options.signal);
     const results: TestResult[] = [];
-    for (const test of selected) {
+    for (const selected of selectTests(discovery, options.only)) {
         options.signal?.throwIfAborted();
-        options.onTestStart?.(test);
-        const result = await runOne(vm, options, test, setups, duplicateSetups);
+        options.onTestStart?.(selected.test);
+        const result = await runTestCase(vm, options, selected);
         results.push(result);
         options.onTestEnd?.(result);
     }
+    return summarizeTests(results, builds);
+}
+
+/** @internal */
+export function summarizeTests(results: TestResult[], builds?: readonly TestBuildIdentity[]): TestRunReport {
     const counts: Record<TestStatus, number> = {passed: 0, failed: 0, 'timed-out': 0, error: 0};
     for (const result of results) counts[result.status]++;
     const firstBuilds = results[0]?.builds;
