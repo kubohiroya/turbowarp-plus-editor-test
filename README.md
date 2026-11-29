@@ -69,3 +69,14 @@ copies them and attaches them to that run's report and each result. The view
 shows each result's own digests even when a later run uses a different build.
 The identities are not authorization and do not load, update or grant trust to
 an extension.
+
+Each JUnit `testcase` records its own build digests as `extension.<extensionId>.sha256`
+properties. A success from an earlier build keeps that build's identity.
+
+Per-test restore failures produce `status: "error"` with `reason: "project-load"`;
+failure to read or validate the loaded build identities produces `reason: "build-identity"`.
+Neither falls back to an intended build identity. The runner stops partial execution
+and continues with the next fresh project copy. The view explains these separately
+from block execution exceptions in both languages, and JUnit carries the `reason` property.
+Failure of the initial discovery load still rejects the run; cancellation propagates
+without becoming a test error.

@@ -41,7 +41,8 @@ export interface RunnerVM {
 export type TestStatus = 'passed' | 'failed' | 'timed-out' | 'error';
 
 /** Why a test timed out or could not run, for a view to put in its own words. */
-export type TestFailureReason = 'duplicate-setups' | 'missing-target' | 'setup-timed-out' | 'timed-out' | 'exception';
+export type TestFailureReason = 'duplicate-setups' | 'missing-target' | 'setup-timed-out' | 'timed-out' |
+    'project-load' | 'build-identity' | 'exception';
 
 export interface TestResult extends DiscoveredTest {
     status: TestStatus;
@@ -128,7 +129,7 @@ async function runOne(vm: RunnerVM, options: RunTestsOptions, test: DiscoveredTe
     setups: Record<string, string>, duplicateSetups: Record<string, string[]>): Promise<TestResult> {
     const started = performance.now();
     const assertions: AssertionRecord[] = [];
-    let builds = options.getLoadedBuilds ? undefined : options.builds;
+    let builds: readonly TestBuildIdentity[] | undefined;
     const finish = (status: TestStatus, frames: number, reason?: TestFailureReason, message?: string): TestResult => ({
         ...test, status, frames, assertions, ...(reason ? {reason} : {}), ...(message ? {message} : {}),
         durationMs: performance.now() - started,
@@ -138,19 +139,25 @@ async function runOne(vm: RunnerVM, options: RunTestsOptions, test: DiscoveredTe
         return finish('error', 0, 'duplicate-setups', `${test.target} has more than one "before each test" hat.`);
     }
     const frameLimit = options.frameLimit ?? DEFAULT_FRAME_LIMIT;
-    await vm.loadProject(copyOf(options.project));
-    if (options.getLoadedBuilds) builds = captureTestBuilds(await options.getLoadedBuilds(vm));
-    options.signal?.throwIfAborted();
-    vm.setCompilerOptions({enabled: false});
-    const target = findTarget(vm, test.target);
-    if (!target) return finish('error', 0, 'missing-target', `No sprite or stage named ${test.target}.`);
     const setup = setups[test.target];
     const scripts = new Set([test.blockId, ...(setup ? [setup] : [])]);
     const listener = (record: AssertionRecord) => {
         if (record.topBlockId && scripts.has(record.topBlockId)) assertions.push(record);
     };
-    vm.runtime.on(ASSERTION_EVENT, listener);
+    let listening = false;
+    let phase: TestFailureReason = 'project-load';
     try {
+        await vm.loadProject(copyOf(options.project));
+        options.signal?.throwIfAborted();
+        phase = 'build-identity';
+        builds = options.getLoadedBuilds ? captureTestBuilds(await options.getLoadedBuilds(vm)) : options.builds;
+        options.signal?.throwIfAborted();
+        phase = 'exception';
+        vm.setCompilerOptions({enabled: false});
+        const target = findTarget(vm, test.target);
+        if (!target) return finish('error', 0, 'missing-target', `No sprite or stage named ${test.target}.`);
+        vm.runtime.on(ASSERTION_EVENT, listener);
+        listening = true;
         if (setup) {
             const setupFrames = await runScript(vm, setup, target, frameLimit, options.signal);
             if (setupFrames === null) {
@@ -166,9 +173,9 @@ async function runOne(vm: RunnerVM, options: RunTestsOptions, test: DiscoveredTe
         return finish(assertions.some(record => !record.passed) ? 'failed' : 'passed', frames);
     } catch (error) {
         if (options.signal?.aborted) throw error;
-        return finish('error', 0, 'exception', error instanceof Error ? error.message : String(error));
+        return finish('error', 0, phase, error instanceof Error ? error.message : String(error));
     } finally {
-        vm.runtime.removeListener(ASSERTION_EVENT, listener);
+        if (listening) vm.runtime.removeListener(ASSERTION_EVENT, listener);
         vm.runtime.stopAll();
     }
 }
@@ -201,7 +208,7 @@ export async function runTests(options: RunTestsOptions): Promise<TestRunReport>
     const counts: Record<TestStatus, number> = {passed: 0, failed: 0, 'timed-out': 0, error: 0};
     for (const result of results) counts[result.status]++;
     const firstBuilds = results[0]?.builds;
-    const reportBuilds = options.getLoadedBuilds
+    const reportBuilds = results.length
         ? (firstBuilds !== undefined && results.every(result => JSON.stringify(result.builds) === JSON.stringify(firstBuilds))
             ? firstBuilds : undefined)
         : builds;
