@@ -2,7 +2,7 @@
 
 [English](README.md)
 
-TurboWarp Plus Editor の作品の中に [TurboWarp-Test](https://github.com/kubohiroya/turbowarp-test) のブロックで書いたテストを実行する。テストは1件ごとに、専用の VM へ作品の写しを読み込み直してから動くので、編集中の作品・取り消しの履歴・選んでいるスプライトには触れず、どのテストもほかのテストが残した状態を見ない。結果はテストごとに、失敗した確かめるブロックと一緒に返し、CI 向けに JUnit XML にもする。VM は構造的な型で受け取り、VM・GUI・React・Dockview を import しない。
+TurboWarp Plus Editor の作品の中に [TurboWarp-Test](https://github.com/kubohiroya/turbowarp-test) のブロックで書いたテストを実行する。テストは1件ごとに、専用の VM へ作品の写しを読み込み直してから動き、編集中の作品・取り消しの履歴・選んでいるスプライトには触れない。作品に保存された状態は復元するが、同じ VM の拡張インスタンスが内部に持つ状態まで初期化する保証はない。結果はテストごとに、失敗した確かめるブロックと一緒に返し、CI 向けに JUnit XML にもする。VM は構造的な型で受け取り、VM・GUI・React・Dockview を import しない。
 
 設計: [turbowarp-plus-editor#774](https://github.com/kubohiroya/turbowarp-plus-editor/issues/774)
 
@@ -43,6 +43,8 @@ TurboWarp Plus Editor の作品の中に [TurboWarp-Test](https://github.com/kub
 拡張ローダーはページ全体の central dispatch を自分の VM のために使うので、1つのページで拡張を読み込める VM は1つだけで、エディターではそれがエディターの VM になる。そこでエディターは、テストを別の文書（iframe）で動かす。枠の中では VM と拡張ホストを作って `serveTestFrame({window, origin, getVm, prepare})` を呼び、エディターは枠を画面の `stage` に置いて、`connectTestFrame(frame, {origin, context})` をランナーとして渡す。実行のたびに作品・選んだテスト・`context()`（エディターが読み込んでいる拡張コードの SHA-256 など）を送り、枠の `prepare(context, vm)` が実行前にそれを適用するので、枠はそのコードだけを動かす。どちらの側も、ほかの窓や origin からのメッセージは無視する。
 
 テストで動かす拡張は、Editor がその作品で動かしたものと同じ扱いにする。サンドボックスの内で動いたものは内で、利用者が承認してサンドボックスの外で動いたものだけを外で動かす。Plus の拡張の記録から読む拡張は、Editor が承認したのと同じ ID・同じ SHA-256 のときに限る。作品が URL で参照する拡張は、Editor が実際にサンドボックスの外で読んだ URL（VM のサービス名が `unsandboxed.` で始まるもの）のうち、作品が名指すものに限る。data URL は URL そのものが中身なので同じバイト列になる。https の URL は、Editor 自身と同じく URL で信頼する。保存した世代のテストには、この承認を持ち込まない。
+
+`signal` による取消は実行待ちの要求にも適用する。取消済みの要求は VM の作成・準備・作品読込を始めず、`AbortError` を返す。すでに始まった非同期の VM 作成・準備は強制終了せず、その終了後に取消を確認して作品読込へ進まない。クライアントの `dispose()` は送信済みの要求を停止し、待機中と今後の要求を拒否する。次の要求は以前の処理が終了してから同じ VM で動く。詳細と検証範囲は [実行待ちの取消](docs/queued-cancellation.ja.md) を参照。
 
 ## ホストが用意するもの
 

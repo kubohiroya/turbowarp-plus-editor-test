@@ -40,6 +40,21 @@ function frameWindows() {
     return {parent, frame, sent};
 }
 
+const deferred = <T = void>() => {
+    let resolve!: (value: T | PromiseLike<T>) => void;
+    const promise = new Promise<T>(complete => { resolve = complete; });
+    return {promise, resolve};
+};
+
+const waitForMessage = async (sent: ReturnType<typeof frameWindows>['sent'], type: string, id: string) => {
+    for (let tries = 0; tries < 50; tries++) {
+        const found = sent.find(entry => entry.data.type === type && entry.data.id === id);
+        if (found) return found.data;
+        await settle();
+    }
+    assert.fail(`No ${type} for ${id}`);
+};
+
 test('the frame runs only what its parent at the agreed origin asks for', async () => {
     const {parent, frame, sent} = frameWindows();
     const contexts: unknown[] = [];
@@ -176,3 +191,207 @@ test('the published popup route still accepts the same-origin opener and rejects
     assert.equal(sent.at(-1).report.counts.passed, 1);
     dispose();
 });
+
+test('stopping before the queue starts never constructs or prepares a VM', async () => {
+    const {parent, frame, sent} = frameWindows();
+    let created = 0;
+    let prepared = 0;
+    const dispose = serveTestFrame({window: frame as never, origin: ORIGIN,
+        getVm: () => {created++; return fakeVm();}, prepare: () => {prepared++;}});
+    message(frame, {type: 'twpe-test:run', id: 'queued', project: {}}, ORIGIN, parent);
+    message(frame, {type: 'twpe-test:stop', id: 'queued'}, ORIGIN, parent);
+    const stopped = await waitForMessage(sent, 'twpe-test:failed', 'queued');
+    await settle();
+    assert.equal(stopped.aborted, true);
+    assert.deepEqual([created, prepared], [0, 0]);
+    assert.equal(sent.some(entry => entry.data.type === 'twpe-test:start'), false);
+    dispose();
+});
+
+test('a queued cancellation is acknowledged while another run is still preparing', async () => {
+    const {parent, frame, sent} = frameWindows();
+    const entered = deferred();
+    const release = deferred();
+    const contexts: unknown[] = [];
+    const dispose = serveTestFrame({window: frame as never, origin: ORIGIN, getVm: fakeVm,
+        async prepare(context) {
+            contexts.push(context);
+            if (context === 'busy') {entered.resolve(); await release.promise;}
+        }});
+    try {
+        message(frame, {type: 'twpe-test:run', id: 'active', project: {}, context: 'busy'}, ORIGIN, parent);
+        await entered.promise;
+        message(frame, {type: 'twpe-test:run', id: 'queued', project: {}, context: 'cancelled'}, ORIGIN, parent);
+        message(frame, {type: 'twpe-test:stop', id: 'queued'}, ORIGIN, parent);
+        const stopped = await waitForMessage(sent, 'twpe-test:failed', 'queued');
+        assert.equal(stopped.aborted, true);
+        assert.deepEqual(contexts, ['busy']);
+        release.resolve();
+        await waitForMessage(sent, 'twpe-test:done', 'active');
+        message(frame, {type: 'twpe-test:run', id: 'next', project: {}, context: 'healthy'}, ORIGIN, parent);
+        await waitForMessage(sent, 'twpe-test:done', 'next');
+        assert.deepEqual(contexts, ['busy', 'healthy']);
+        assert.equal(sent.filter(entry => entry.data.id === 'queued').length, 1);
+    } finally {release.resolve(); dispose();}
+});
+
+for (const phase of ['creation', 'preparation'] as const) {
+    test(`stopping during VM ${phase} prevents a later project load and preserves the queue`, async () => {
+        const {parent, frame, sent} = frameWindows();
+        const entered = deferred();
+        const release = deferred();
+        const vm = fakeVm();
+        let loads = 0;
+        vm.loadProject = async () => {loads++;};
+        const contexts: unknown[] = [];
+        const dispose = serveTestFrame({window: frame as never, origin: ORIGIN,
+            async getVm() {
+                if (phase === 'creation') {entered.resolve(); await release.promise;}
+                return vm;
+            },
+            async prepare(context) {
+                contexts.push(context);
+                if (phase === 'preparation' && context === 'cancelled') {entered.resolve(); await release.promise;}
+            }});
+        try {
+            message(frame, {type: 'twpe-test:run', id: 'active', project: {}, context: 'cancelled'}, ORIGIN, parent);
+            await entered.promise;
+            message(frame, {type: 'twpe-test:stop', id: 'active'}, ORIGIN, parent);
+            assert.equal((await waitForMessage(sent, 'twpe-test:failed', 'active')).aborted, true);
+            release.resolve();
+            await settle();
+            assert.equal(loads, 0);
+            assert.deepEqual(contexts, phase === 'creation' ? [] : ['cancelled']);
+            message(frame, {type: 'twpe-test:run', id: 'next', project: {}, context: 'healthy'}, ORIGIN, parent);
+            await waitForMessage(sent, 'twpe-test:done', 'next');
+            assert.equal(loads, 2);
+            assert.equal(sent.filter(entry => entry.data.id === 'active').length, 1);
+        } finally {release.resolve(); dispose();}
+    });
+}
+
+test('disposing the server cancels accepted queued work without constructing a VM or posting late results', async () => {
+    const {parent, frame, sent} = frameWindows();
+    let created = 0;
+    const dispose = serveTestFrame({window: frame as never, origin: ORIGIN, getVm: () => {created++; return fakeVm();}});
+    message(frame, {type: 'twpe-test:run', id: 'first', project: {}}, ORIGIN, parent);
+    message(frame, {type: 'twpe-test:run', id: 'second', project: {}}, ORIGIN, parent);
+    dispose();
+    dispose();
+    await settle();
+    assert.equal(created, 0);
+    assert.deepEqual(sent.map(entry => entry.data.type), ['twpe-test:ready']);
+});
+
+test('the completed client removes abort listeners so an old signal cannot stop another run', async () => {
+    const editor = new EventTarget();
+    const posted: any[] = [];
+    const contentWindow = {postMessage: (data: unknown) => posted.push(data)};
+    const port = connectTestFrame({ownerDocument: {defaultView: editor}, contentWindow} as never, {origin: ORIGIN});
+    message(editor, {type: 'twpe-test:ready'}, ORIGIN, contentWindow);
+    const controller = new AbortController();
+    const running = port.run({project: {}, signal: controller.signal});
+    await settle();
+    message(editor, {type: 'twpe-test:done', id: 'run-1', report: {ok: true}}, ORIGIN, contentWindow);
+    await running;
+    controller.abort();
+    assert.deepEqual(posted.map(entry => entry.type), ['twpe-test:run']);
+    port.dispose?.();
+});
+
+test('disposing the client stops pending work, removes its abort listener and rejects future runs', async () => {
+    const editor = new EventTarget();
+    const posted: any[] = [];
+    const contentWindow = {postMessage: (data: unknown) => posted.push(data)};
+    const port = connectTestFrame({ownerDocument: {defaultView: editor}, contentWindow} as never, {origin: ORIGIN});
+    message(editor, {type: 'twpe-test:ready'}, ORIGIN, contentWindow);
+    const controller = new AbortController();
+    const running = port.run({project: {}, signal: controller.signal});
+    const rejected = assert.rejects(running, {name: 'AbortError'});
+    await settle();
+    port.dispose?.();
+    await rejected;
+    controller.abort();
+    assert.deepEqual(posted.map(entry => entry.type), ['twpe-test:run', 'twpe-test:stop']);
+    await assert.rejects(port.run({project: {}}), {name: 'AbortError'});
+    port.dispose?.();
+});
+
+test('a canceled run cannot erase or report into a replacement with the same id', async () => {
+    const {parent, frame, sent} = frameWindows();
+    const entered = deferred();
+    const release = deferred();
+    const contexts: unknown[] = [];
+    const dispose = serveTestFrame({window: frame as never, origin: ORIGIN, getVm: fakeVm,
+        async prepare(context) {
+            contexts.push(context);
+            if (context === 'old') {entered.resolve(); await release.promise;}
+        }});
+    const run = {type: 'twpe-test:run', id: 'same', project: {}};
+    message(frame, {...run, context: 'old'}, ORIGIN, parent);
+    await entered.promise;
+    message(frame, {type: 'twpe-test:stop', id: 'same'}, ORIGIN, parent);
+    message(frame, {...run, context: 'new'}, ORIGIN, parent);
+    message(frame, {...run, context: 'duplicate'}, ORIGIN, parent);
+    release.resolve();
+    try {
+        const done = await waitForMessage(sent, 'twpe-test:done', 'same');
+        assert.equal(done.report.counts.passed, 1);
+        assert.deepEqual(contexts, ['old', 'new']);
+        assert.deepEqual(sent.slice(1).map(entry => entry.data.type),
+            ['twpe-test:failed', 'twpe-test:start', 'twpe-test:end', 'twpe-test:done']);
+    } finally {dispose();}
+});
+
+test('a foreign stop message cannot cancel an accepted queued run', async () => {
+    const {parent, frame, sent} = frameWindows();
+    const dispose = serveTestFrame({window: frame as never, origin: ORIGIN, getVm: fakeVm});
+    message(frame, {type: 'twpe-test:run', id: 'r', project: {}}, ORIGIN, parent);
+    message(frame, {type: 'twpe-test:stop', id: 'r'}, 'https://elsewhere.example', parent);
+    message(frame, {type: 'twpe-test:stop', id: 'r'}, ORIGIN, {});
+    try {
+        assert.equal((await waitForMessage(sent, 'twpe-test:done', 'r')).report.counts.passed, 1);
+        assert.equal(sent.some(entry => entry.data.type === 'twpe-test:failed'), false);
+    } finally {dispose();}
+});
+
+for (const action of ['abort', 'dispose'] as const) {
+    test(`${action} before the frame is ready promptly rejects without sending a run`, async () => {
+        const editor = new EventTarget();
+        const posted: any[] = [];
+        const contentWindow = {postMessage: (data: unknown) => posted.push(data)};
+        const port = connectTestFrame({ownerDocument: {defaultView: editor}, contentWindow} as never, {origin: ORIGIN});
+        const controller = new AbortController();
+        const rejected = assert.rejects(port.run({project: {}, signal: controller.signal}), {name: 'AbortError'});
+        if (action === 'abort') controller.abort();
+        else port.dispose?.();
+        await rejected;
+        message(editor, {type: 'twpe-test:ready'}, ORIGIN, contentWindow);
+        await settle();
+        assert.deepEqual(posted, []);
+        port.dispose?.();
+    });
+}
+
+for (const failure of ['response', 'send'] as const) {
+    test(`the client removes its abort listener after a ${failure} failure`, async () => {
+        const editor = new EventTarget();
+        const posted: any[] = [];
+        const contentWindow = {postMessage(data: unknown) {
+            posted.push(data);
+            if (failure === 'send') throw new DOMException('Not cloneable.', 'DataCloneError');
+        }};
+        const port = connectTestFrame({ownerDocument: {defaultView: editor}, contentWindow} as never, {origin: ORIGIN});
+        message(editor, {type: 'twpe-test:ready'}, ORIGIN, contentWindow);
+        const controller = new AbortController();
+        const rejected = assert.rejects(port.run({project: {}, signal: controller.signal}),
+            failure === 'send' ? {name: 'DataCloneError'} : /refused/);
+        await settle();
+        if (failure === 'response') message(editor,
+            {type: 'twpe-test:failed', id: 'run-1', message: 'refused', aborted: false}, ORIGIN, contentWindow);
+        await rejected;
+        controller.abort();
+        port.dispose?.();
+        assert.deepEqual(posted.map(entry => entry.type), ['twpe-test:run']);
+    });
+}

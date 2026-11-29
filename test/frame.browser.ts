@@ -75,3 +75,13 @@ test('shows why the frame refused a run', async () => {
     assert.deepEqual(errors, []);
     await page.close();
 });
+
+test('cancels a queued run before preparation while the VM is still busy and then runs again', async () => {
+    const {page, errors} = await open();
+    assert.deepEqual(await page.evaluate(() => (globalThis as any).harness.queuedCancellation()), {
+        beforeRelease: 'AbortError', busyStatus: 'AbortError', queuedStatus: 'AbortError',
+        queuedStarts: 0, nextPassed: 1, preparations: 2
+    });
+    assert.deepEqual(errors, []);
+    await page.close();
+});
