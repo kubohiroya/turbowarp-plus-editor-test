@@ -2,7 +2,7 @@
 
 [日本語](README.ja.md)
 
-Runs the tests written inside a TurboWarp Plus Editor project with the [TurboWarp-Test](https://github.com/kubohiroya/turbowarp-test) blocks. Every test reloads a fresh copy of the project on a dedicated test VM, leaving the editor's project, undo history and selection untouched. This restores state saved in the project; it does not guarantee a reset of state held inside extension instances on the reused VM. Results come back per test, with the check block that failed, and as JUnit XML for CI. This package types the VM structurally and imports no VM, GUI, React or Dockview.
+Runs tests written in a TurboWarp Plus Editor project with the [TurboWarp-Test](https://github.com/kubohiroya/turbowarp-test) blocks. In the product test frame, each case gets a fresh VM and document. This resets project state and in-memory state belonging to the test document and its extension instances. The editor's project, undo history and selection are preserved. Results include failed assertion blocks and can be exported as JUnit XML. This package types the VM structurally and imports no VM, GUI, React or Dockview.
 
 Design: [turbowarp-plus-editor#774](https://github.com/kubohiroya/turbowarp-plus-editor/issues/774).
 
@@ -14,6 +14,7 @@ Design: [turbowarp-plus-editor#774](https://github.com/kubohiroya/turbowarp-plus
 | `@kubohiroya/turbowarp-plus-editor-test/test-runner` | `runTests({vm, project, only, frameLimit, signal, onTestStart, onTestEnd})`: runs the tests and returns a report |
 | `@kubohiroya/turbowarp-plus-editor-test/test-run-view` | `createTestRunView(options)`: the test run view, plain DOM. `testRunMenuItem(locale, open)`: the item for the workbench's run view ▼ menu (`menuItems`). `testRunPanelRequest(options)`: the view as a transient workspace tab, for the workbench's `getDocumentWorkspace(vm).open()` |
 | `@kubohiroya/turbowarp-plus-editor-test/test-frame` | Running tests in a frame of their own: `serveTestFrame(options)` inside the frame, `connectTestFrame(frame, options)` on the editor's side, and `vmRunner(vm)` for a VM of the same page |
+| `@kubohiroya/turbowarp-plus-editor-test/frame-host` | `startTestFrame(options)`: the product frame, with a fresh document and VM per test |
 | `@kubohiroya/turbowarp-plus-editor-test/junit` | `toJUnitXml(report)`: one suite per sprite or stage, one case per test |
 | `@kubohiroya/turbowarp-plus-editor-test` | All of the above, and the extension's protocol constants |
 
@@ -40,11 +41,11 @@ A host can also pass `markFailures(marks)`. Whenever the results change, the vie
 
 ## Running tests in a frame
 
-A page holds only one VM that can load extensions through the extension loader, because the loader takes over the page's central dispatch for it, and in the editor that is the editor's VM. So the editor runs tests in a frame of their own. The frame creates its VM and extension host and calls `serveTestFrame({window, origin, getVm, prepare})`; the editor puts the frame into the view's stage and passes `connectTestFrame(frame, {origin, context})` as the runner. Each run sends the project, the chosen tests and `context()`, such as the digests of the extension code the editor has loaded, which the frame's `prepare(context, vm)` applies before the run, so that the frame runs only that code. Both sides ignore messages from any other window or origin.
+The extension loader binds one VM to each document's central dispatch. The editor places a frame in the test stage and sends its project snapshot, selected tests and extension approval context through `connectTestFrame(frame, {origin, context})`. The product frame uses `startTestFrame` to discover tests in one hidden child document and to run each case in its own visible child document. Each child loads the snapshot into its own VM and applies the supplied context. The editor and coordinator only accept messages from their expected peer and origin.
 
 The tests run each extension the way the Editor ran it for that project: inside the sandbox if it ran there, and outside only if its person approved that. An extension read from the Plus extension record runs outside only with the same ID and SHA-256 the Editor approved. An extension the project names by URL runs outside only when the Editor actually loaded that URL outside the sandbox (its VM service name starts with `unsandboxed.`) and the project names it; a data: URL is its own bytes, while an https URL is trusted by URL, as the Editor itself does. A saved generation carries none of these approvals.
 
-Aborting a request also cancels it while queued: it rejects with `AbortError` without starting VM creation, preparation or project loading. VM creation or preparation already in progress is allowed to finish, then cancellation prevents project loading. Disposing the client stops sent requests and rejects waiting and future requests. The next request still waits for earlier work to finish before using the same VM. See the [cancellation record](docs/queued-cancellation.ja.md) for scope and verification.
+Aborting a queued request rejects it with `AbortError` before it creates a VM. The product frame removes the active child on completion or cancellation and can take the next request while the canceled child's preparation is pending. This resets the VM and document; shared services such as origin storage and external effects remain outside its lifetime. Hosts using the low-level `serveTestFrame`, `runTests` or `vmRunner` with one supplied VM still reuse that VM. See the [frame isolation record](docs/case-isolation.ja.md).
 
 ## What the host provides
 

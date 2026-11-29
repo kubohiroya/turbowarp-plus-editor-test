@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 /**
- * Running tests in a document of their own. A page holds only one VM that can load extensions through the
- * extension loader, since the loader takes over the page's central dispatch for it; the editor's VM already has it.
- * So the test VM lives in a frame: `serveTestFrame` runs inside it, and `connectTestFrame` is the editor's side.
- * Both only accept messages from the other's window and the agreed origin.
+ * The transport for running tests outside the editor's VM. Each side accepts messages from its peer's window
+ * at the agreed origin.
  */
 import {captureTestBuilds, type TestBuildIdentity} from './protocol.ts';
 import type {DiscoveredTest} from './test-discovery.ts';
@@ -75,16 +73,30 @@ export interface TestFrameServerOptions {
     prepare?(context: unknown, vm: RunnerVM): void | Promise<void>;
 }
 
-/** Inside the frame: runs what the editor asks for, one run at a time, and reports as it goes. */
+/** Serves requests on a single VM supplied by the host. */
 export function serveTestFrame(options: TestFrameServerOptions): () => void {
-    const {window} = options;
-    const client = editorClient(window.parent, options.origin);
+    let vm: Promise<RunnerVM> | undefined;
+    return serveFrameRuns(options.window, options.origin, async (request, context) => {
+        vm ??= Promise.resolve(options.getVm());
+        const testVm = await vm;
+        request.signal.throwIfAborted();
+        const builds = options.getLoadedBuilds ? undefined : captureTestBuilds(request.builds);
+        await options.prepare?.(context, testVm);
+        request.signal.throwIfAborted();
+        return runTests({...request, vm: testVm, builds, getLoadedBuilds: options.getLoadedBuilds});
+    });
+}
+
+/** @internal */
+export function serveFrameRuns(window: Window, origin: string, execute: (
+    request: TestRunRequest & {signal: AbortSignal}, context: unknown
+) => Promise<TestRunReport>): () => void {
+    const client = editorClient(window.parent, origin);
     let disposed = false;
     const post = (message: FromFrame) => {
-        if (!disposed) client.postMessage(message, options.origin);
+        if (!disposed) client.postMessage(message, origin);
     };
     const runs = new Map<string, AbortController>();
-    let vm: Promise<RunnerVM> | undefined;
     let queue: Promise<unknown> = Promise.resolve();
 
     const run = async (message: Extract<ToFrame, {type: 'twpe-test:run'}>, controller: AbortController) => {
@@ -94,18 +106,12 @@ export function serveTestFrame(options: TestFrameServerOptions): () => void {
         };
         try {
             controller.signal.throwIfAborted();
-            vm ??= Promise.resolve(options.getVm());
-            const testVm = await vm;
-            controller.signal.throwIfAborted();
-            const builds = options.getLoadedBuilds ? undefined : captureTestBuilds(message.builds);
-            await options.prepare?.(message.context, testVm);
-            controller.signal.throwIfAborted();
-            const report = await runTests({
-                vm: testVm, project: message.project, builds, getLoadedBuilds: options.getLoadedBuilds, only: message.only, frameLimit: message.frameLimit,
+            const report = await execute({
+                project: message.project, builds: message.builds, only: message.only, frameLimit: message.frameLimit,
                 signal: controller.signal,
                 onTestStart: test => reportToClient({type: `${PREFIX}start`, id: message.id, test}),
                 onTestEnd: result => reportToClient({type: `${PREFIX}end`, id: message.id, result})
-            });
+            }, message.context);
             reportToClient({type: `${PREFIX}done`, id: message.id, report});
         } catch (error) {
             reportToClient({type: `${PREFIX}failed`, id: message.id, aborted: controller.signal.aborted,
@@ -116,7 +122,7 @@ export function serveTestFrame(options: TestFrameServerOptions): () => void {
     };
 
     const listener = (event: MessageEvent) => {
-        if (event.source !== client || event.origin !== options.origin || !isMessage(event.data)) return;
+        if (event.source !== client || event.origin !== origin || !isMessage(event.data)) return;
         const message = event.data as ToFrame;
         if (message.type === `${PREFIX}stop`) {
             const controller = runs.get(message.id);
@@ -128,7 +134,7 @@ export function serveTestFrame(options: TestFrameServerOptions): () => void {
             if (runs.has(message.id)) return;
             const controller = new AbortController();
             runs.set(message.id, controller);
-            // One VM, so runs wait for each other.
+            // Only one run owns the visible stage at a time.
             queue = queue.then(() => run(message, controller));
         }
     };
