@@ -26,7 +26,11 @@ function testCase(result: TestResult): string {
     const open = `    <testcase classname="${escape(result.target)}" name="${escape(name)}" ` +
         `time="${(result.durationMs / 1000).toFixed(3)}">`;
     const properties = `      <properties><property name="address" value="${escape(result.address)}"/>` +
-        `<property name="frames" value="${result.frames}"/></properties>`;
+        `<property name="frames" value="${result.frames}"/>` +
+        (result.reason ? `<property name="reason" value="${escape(result.reason)}"/>` : '') +
+        (result.builds ?? []).map(({extensionId, sha256}) =>
+            `<property name="extension.${escape(extensionId)}.sha256" value="${escape(sha256)}"/>`).join('') +
+        '</properties>';
     const failures = result.assertions.filter(record => !record.passed);
     const body: string[] = [properties];
     if (result.status === 'failed') {

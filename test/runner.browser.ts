@@ -17,7 +17,7 @@ after(async () => {
     await server?.close();
 });
 
-const run = async (options: {only?: string[]; frameLimit?: number}) => {
+const run = async (options: {only?: string[]; frameLimit?: number; preparationFailure?: 'load' | 'identity'}) => {
     const page = await browser.newPage();
     const errors: string[] = [];
     page.on('pageerror', error => errors.push(error.message));
@@ -67,3 +67,19 @@ test('refuses an address that names no test', async () => {
     await assert.rejects(page.evaluate(() => (globalThis as any).run({only: ['Cat/nothing']})), /No test at Cat\/nothing/);
     await page.close();
 });
+
+for (const preparationFailure of ['load', 'identity'] as const) {
+    test(`a ${preparationFailure} failure leaves the next test runnable on the real VM`, async () => {
+        const {report, started, visits, junit, errors} = await run({only: ['Cat/first', 'Cat/second'], preparationFailure});
+        assert.deepEqual(started, ['Cat/first', 'Cat/second']);
+        assert.deepEqual(report.results.map((result: any) => [result.status, result.reason]), [
+            ['error', preparationFailure === 'load' ? 'project-load' : 'build-identity'], ['passed', undefined]
+        ]);
+        assert.deepEqual(report.counts, {passed: 1, failed: 0, 'timed-out': 0, error: 1});
+        assert.equal(report.ok, false);
+        assert.equal(report.results[0].builds, undefined);
+        assert.equal(visits, 1);
+        assert.match(junit, /tests="2" failures="0" errors="1"/);
+        assert.deepEqual(errors, []);
+    });
+}

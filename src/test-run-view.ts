@@ -90,6 +90,8 @@ const texts = {
             'missing-target': (test: DiscoveredTest) => `${test.target} というスプライトもステージもありません。`,
             'setup-timed-out': (_: DiscoveredTest, limit: number) => `「テストの前に」が ${limit} フレームで終わりませんでした。`,
             'timed-out': (_: DiscoveredTest, limit: number) => `テストが ${limit} フレームで終わりませんでした。`,
+            'project-load': (_: DiscoveredTest, __: number, message: string) => `テスト用の作品を復元できませんでした: ${message}`,
+            'build-identity': (_: DiscoveredTest, __: number, message: string) => `テスト対象のビルドを確認できませんでした: ${message}`,
             exception: (_: DiscoveredTest, __: number, message: string) => `ブロックがエラーを出しました: ${message}`
         },
         builds: 'テスト対象のビルド',
@@ -129,6 +131,8 @@ const texts = {
             'missing-target': (test: DiscoveredTest) => `There is no sprite or stage named ${test.target}.`,
             'setup-timed-out': (_: DiscoveredTest, limit: number) => `"Before each test" did not end within ${limit} frames.`,
             'timed-out': (_: DiscoveredTest, limit: number) => `The test did not end within ${limit} frames.`,
+            'project-load': (_: DiscoveredTest, __: number, message: string) => `Could not restore the test project: ${message}`,
+            'build-identity': (_: DiscoveredTest, __: number, message: string) => `Could not identify the tested build: ${message}`,
             exception: (_: DiscoveredTest, __: number, message: string) => `A block threw an error: ${message}`
         },
         builds: 'Tested builds',

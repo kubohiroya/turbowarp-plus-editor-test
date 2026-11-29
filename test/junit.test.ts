@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
+import {JSDOM} from 'jsdom';
 import {toJUnitXml} from '../dist/junit.js';
 
 const result = (fields: Record<string, unknown>) => ({
@@ -28,4 +29,29 @@ test('writes one suite per target with failures and errors', () => {
     assert.match(xml, /<testcase classname="Stage" name="s"/);
     assert.match(xml, /<error type="timed-out" message="The test ran for 10 frames."\/>/);
     assert.match(xml, /<property name="address" value="Cat\/f"\/>/);
+});
+
+test('JUnit keeps each result on its tested build, including older successes and preparation errors', () => {
+    const oldBuild = [{extensionId: 'typedclamp', sha256: 'a'.repeat(64)}];
+    const newBuild = [{extensionId: 'typedclamp', sha256: 'b'.repeat(64)}];
+    const xml = toJUnitXml({
+        results: [
+            result({status: 'passed', builds: oldBuild}),
+            result({status: 'failed', builds: newBuild}),
+            result({status: 'error', reason: 'project-load', message: 'Cannot load <extension>'})
+        ],
+        // A caller's current build must never replace attribution on individual results.
+        builds: newBuild,
+        counts: {passed: 1, failed: 1, 'timed-out': 0, error: 1}, ok: false
+    } as never);
+    const dom = new JSDOM(xml, {contentType: 'application/xml'});
+    try {
+        const cases = [...dom.window.document.querySelectorAll('testcase')];
+        const buildOf = (element: Element) => element.querySelector('property[name="extension.typedclamp.sha256"]')?.getAttribute('value');
+        assert.deepEqual(cases.map(buildOf), ['a'.repeat(64), 'b'.repeat(64), undefined]);
+        assert.equal(cases[2].querySelector('property[name="reason"]')?.getAttribute('value'), 'project-load');
+        assert.equal(cases[2].querySelector('error')?.getAttribute('message'), 'Cannot load <extension>');
+    } finally {
+        dom.window.close();
+    }
 });
