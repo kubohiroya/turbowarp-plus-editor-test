@@ -15,8 +15,9 @@ TurboWarp Plus Editor の作品の中に [TurboWarp-Test](https://github.com/kub
 | `@kubohiroya/turbowarp-plus-editor-test/test-run-view` | `createTestRunView(options)`。テスト実行画面（素の DOM）。`testRunMenuItem(locale, open)` はワークベンチの実行画面▼メニュー（`menuItems`）に足す項目、`testRunPanelRequest(options)` はワークベンチの `getDocumentWorkspace(vm).open()` で開く一時的なタブ |
 | `@kubohiroya/turbowarp-plus-editor-test/test-frame` | テストを別の文書（iframe）で動かす。枠の中の `serveTestFrame(options)`、エディター側の `connectTestFrame(frame, options)`、同じページの VM で動かす `vmRunner(vm)` |
 | `@kubohiroya/turbowarp-plus-editor-test/frame-host` | `startTestFrame(options)`。テストごとに文書と VM を作る製品向けフレーム |
-| `@kubohiroya/turbowarp-plus-editor-test/junit` | `toJUnitXml(report)`。スプライト・ステージごとに suite、テストごとに case |
-| `@kubohiroya/turbowarp-plus-editor-test` | 上のすべてと、拡張との約束の定数 |
+| `@kubohiroya/turbowarp-plus-editor-test/editor-host` | `createTestRunEditor(ports)`。テスト実行画面のエディター側（メニュー項目、パネルか別窓、失敗の印、保存した SB3 のテスト実行）。[エディターとの接続](#エディターとの接続)を参照 |
+| `@kubohiroya/turbowarp-plus-editor-test/junit` | `toJUnitXml(report, suiteName?)`。スプライト・ステージごとに suite、テストごとに case。`suiteName` は根の `testsuites` の名前（既定は `turbowarp-plus-editor-test`） |
+| `@kubohiroya/turbowarp-plus-editor-test` | `editor-host` と `frame-host` 以外の上のすべてと、拡張との約束の定数（`TEST_EXTENSION_ID`・`TEST_HAT_OPCODE`・`SETUP_HAT_OPCODE`・`ASSERTION_EVENT`） |
 
 ## テストの動き方
 
@@ -33,11 +34,23 @@ TurboWarp Plus Editor の作品の中に [TurboWarp-Test](https://github.com/kub
 
 ホストは、実行を始めるときに編集中の作品の写しを返す `getProject()`、テストを動かすものを作って実行画面を `stage` に置く `createRunner(stage)`、任意で `showBlock(target, blockId)` を渡す。`getProject()` が SB3 のアーカイブを返すときは、画面はそれを読めないので、その `project.json` を返す `listProject()` も渡す。渡せば実行前にテストを一覧にし、渡さなければ最初の実行で動いた順に一覧にする。同じページに使える VM があるホストは、代わりに `createVm(stage)` を渡せる。
 
+`createTestRunView` は、コードから操作できるハンドルを返す。`element`（置く先の根の要素）、`refresh()`（作品のテストを一覧にし直す）、`runAll()`、`run(address)`（`<ターゲット>/<ブロックID>` で指した1件）、`stop()`、`dispose()`。オプションの `frameLimit` で、実行のフレーム数の上限を変えられる。`failureLabel(locale, record)` は、画面と失敗の印が使う、失敗した確かめるブロックの1行の説明を返す。
+
 ### 失敗の印
 
 ホストが任意で `markFailures(marks)` を渡すと、画面は結果が変わるたびに、失敗した確かめるブロックの一覧（`{target, blockId, label}`。`label` は比べ方と期待・実際の値を `locale` の言葉で示す1行）を渡す。実行を始め直したときと画面を閉じたときは空の一覧を渡す。
 
 `createTestRunEditor` はこれを使い、エディターが表示しているスプライト・ステージのコードで、失敗した確かめるブロックの輪郭を赤くし、「!」の印を付け、その上に `label` をツールチップで出す。別のスプライトのコードを表示すると、そのスプライトの失敗に付け直す。印は次の実行で消え、ブロックを編集しても残る。ホストは `navigation(vm).workspace()` で、表示中のコードの Blockly ワークスペース（`getBlockById(id).getSvgRoot()`）を渡す。渡さなければ印は付けない。VM の `editingTarget` と `workspaceUpdate` イベントで、表示中のコードとその切り替えを知る。
+
+## エディターとの接続
+
+`./editor-host` の `createTestRunEditor(ports)` は、実行画面をエディターにつなぐ。ホストが `ports` を渡す。`document()`、`frameURL(view)`（`startTestFrame` を動かすページの URL）、`zip`（JSZip の `loadAsync`）、`identities(vm)`（読み込んだ拡張の `{id, sha256, execution}`）、`openPanel(vm, request)`（`testRunPanelRequest` をワークスペースのタブとして開き、開けたかを返す）、`navigation(vm)`（`activate(targetId)`、`centerBlock(blockId)`、任意で `workspace()`）。返すもの:
+
+- `connectTestRun(vm)`：エディターのワークスペースが VM につながったときに呼ぶ。`{dispose()}` を返し、これで VM と失敗の印を手放す。
+- `testRunMenuItems(locale)`：実行画面▼メニューに足す項目。`connectTestRun` を呼ぶまでは空。選ぶと `openPanel` で画面を開き、`openPanel` が `false` を返したときは専用の別窓（`tw-plus-test-run`、760×560）で開く。「ブロックを表示」はスプライトを切り替えてそのブロックを中央に出す。
+- `runSavedGenerationTests(document, archive, signal)`：保存した SB3 のテストを非表示のフレームで動かし、結果を返す。保存した世代には、編集中のエディターの拡張の承認を持ち込まない。拡張はサンドボックスの中でだけ動き、外で動くのは信頼済みカタログの TurboWarp-Test 拡張だけ。
+
+`./frame-host` の `startTestFrame(options)` は、`window`、`createVM(canvas, policy)`、`identities(vm)`、`catalogURL`、`catalog`（`isTrustedCode(code)` と `isTrustedURLDigest(url, digest)`）、任意で `fetch` と `urls` を受け取る。`createTestFramePolicy(options)` は、テスト用の文書がどの拡張のコードを読んでよいかを決める `policy` を作る。このパッケージ自身の接続は[移管記録](EDITOR-MIGRATION.md)を参照。
 
 ## 別の文書でテストを動かす
 
