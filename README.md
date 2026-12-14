@@ -15,8 +15,9 @@ Design: [turbowarp-plus-editor#774](https://github.com/kubohiroya/turbowarp-plus
 | `@kubohiroya/turbowarp-plus-editor-test/test-run-view` | `createTestRunView(options)`: the test run view, plain DOM. `testRunMenuItem(locale, open)`: the item for the workbench's run view ▼ menu (`menuItems`). `testRunPanelRequest(options)`: the view as a transient workspace tab, for the workbench's `getDocumentWorkspace(vm).open()` |
 | `@kubohiroya/turbowarp-plus-editor-test/test-frame` | Running tests in a frame of their own: `serveTestFrame(options)` inside the frame, `connectTestFrame(frame, options)` on the editor's side, and `vmRunner(vm)` for a VM of the same page |
 | `@kubohiroya/turbowarp-plus-editor-test/frame-host` | `startTestFrame(options)`: the product frame, with a fresh document and VM per test |
-| `@kubohiroya/turbowarp-plus-editor-test/junit` | `toJUnitXml(report)`: one suite per sprite or stage, one case per test |
-| `@kubohiroya/turbowarp-plus-editor-test` | All of the above, and the extension's protocol constants |
+| `@kubohiroya/turbowarp-plus-editor-test/editor-host` | `createTestRunEditor(ports)`: the editor side of the test run view (menu item, panel or window, failure marks, runs of saved archives). See [Editor integration](#editor-integration) |
+| `@kubohiroya/turbowarp-plus-editor-test/junit` | `toJUnitXml(report, suiteName?)`: one suite per sprite or stage, one case per test; `suiteName` names the root `testsuites` element (default `turbowarp-plus-editor-test`) |
+| `@kubohiroya/turbowarp-plus-editor-test` | The entry points above except `editor-host` and `frame-host`, and the extension's protocol constants (`TEST_EXTENSION_ID`, `TEST_HAT_OPCODE`, `SETUP_HAT_OPCODE`, `ASSERTION_EVENT`) |
 
 ## How a test runs
 
@@ -33,11 +34,23 @@ The view shows a stage of its own, the project's tests and their results. **Run 
 
 The host passes `getProject()`, which returns a copy of the editor's project when a run starts, `createRunner(stage)`, which creates what runs the tests and puts its stage into `stage`, and optionally `showBlock(target, blockId)`. When `getProject()` returns an SB3 archive, which the view cannot read, pass `listProject()` with its `project.json` too, so that the view lists the tests before they run; otherwise it lists them as the first run starts them. A host that already has a spare VM in the page can pass `createVm(stage)` instead.
 
+`createTestRunView` returns a handle you can drive from code: `element` (the root to attach), `refresh()` (lists the project's tests again), `runAll()`, `run(address)` (one test, by its `<target>/<block ID>` address), `stop()` and `dispose()`. The `frameLimit` option sets the frame limit of its runs. `failureLabel(locale, record)` gives the one-line description of a failed check that the view and the failure marks use.
+
 ### Failure marks
 
 A host can also pass `markFailures(marks)`. Whenever the results change, the view passes the checks that failed as `{target, blockId, label}`, where `label` is one line in the view's language saying how the check compared and the expected and actual values. It passes an empty list when a run starts over the results and when the view closes.
 
 `createTestRunEditor` uses it to mark the failed checks in the code the editor shows: a red outline, a "!" badge, and `label` as the badge's tooltip. When the editor shows another sprite's code, the marks move to that sprite's failures. They stay through edits until the next run. The host passes the Blockly workspace of the code shown through `navigation(vm).workspace()` (`getBlockById(id).getSvgRoot()`); without it no marks are drawn. The VM's `editingTarget` and its `workspaceUpdate` event tell which code is shown and when it changes.
+
+## Editor integration
+
+`createTestRunEditor(ports)` from `./editor-host` wires the view into an editor. The host supplies `ports`: `document()`, `frameURL(view)` (the URL of the page that runs `startTestFrame`), `zip` (JSZip's `loadAsync`), `identities(vm)` (the loaded extensions' `{id, sha256, execution}`), `openPanel(vm, request)` (opens `testRunPanelRequest` as a workspace tab and returns whether it did) and `navigation(vm)` (`activate(targetId)`, `centerBlock(blockId)` and optionally `workspace()`). It returns:
+
+- `connectTestRun(vm)`: call it when the editor's workspace attaches to its VM. It returns `{dispose()}`, which drops the VM and its failure marks.
+- `testRunMenuItems(locale)`: the items for the run view's ▼ menu. Empty until `connectTestRun` is called. Choosing the item opens the view through `openPanel`, or in a window of its own (`tw-plus-test-run`, 760 by 560) when `openPanel` returns `false`. **Show block** switches to the sprite and centers the block.
+- `runSavedGenerationTests(document, archive, signal)`: runs the tests of a saved SB3 archive in a hidden frame and resolves with the report. A saved generation gets none of the live editor's extension approvals: its extensions run only in the sandbox, and only the TurboWarp-Test extension from the trusted catalog runs outside it.
+
+`startTestFrame(options)` from `./frame-host` takes `window`, `createVM(canvas, policy)`, `identities(vm)`, `catalogURL`, `catalog` (`isTrustedCode(code)` and `isTrustedURLDigest(url, digest)`), and optionally `fetch` and `urls`. `createTestFramePolicy(options)` builds the `policy` that decides which extension code a test document may load. The package's own wiring is described in the [migration record](EDITOR-MIGRATION.md).
 
 ## Running tests in a frame
 
