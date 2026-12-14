@@ -100,3 +100,7 @@ and continues with the next fresh project copy. The view explains these separate
 from block execution exceptions in both languages, and JUnit carries the `reason` property.
 Failure of the initial discovery load still rejects the run; cancellation propagates
 without becoming a test error.
+
+### Editor and frame hosts for test runs (0.4.1)
+
+`./editor-host` and `./frame-host` own the lifetime of the VM connection, the ZIP checks, matching saved generations against extension IDs and SHA-256 digests, the run iframe or separate window, finding the target of a failed block, and disposing of verified legacy Blob URLs. Use them by passing the distribution's values and native callbacks. See the [migration record](EDITOR-MIGRATION.md) for their origin, dependency order and rollback.
