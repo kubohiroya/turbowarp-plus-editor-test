@@ -59,7 +59,7 @@
     "test:browser": "npm run build && node --test test/*.browser.ts"
   },
   "devDependencies": {
-    "@kubohiroya/turbowarp-plus-editor-test-runtime": "0.3.2",
+    "@kubohiroya/turbowarp-plus-editor-test-runtime": "0.3.6",
     "@playwright/test": "1.65.1",
     "typescript": "6.0.3",
     "jsdom": "26.1.0",
