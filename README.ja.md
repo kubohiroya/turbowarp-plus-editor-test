@@ -51,7 +51,7 @@ TurboWarp Plus Editor の作品の中に [TurboWarp-Test](https://github.com/kub
 `./editor-host` の `createTestRunEditor(ports)` は、実行画面をエディターにつなぐ。ホストが `ports` を渡す。`document()`、`frameURL(view)`（`startTestFrame` を動かすページの URL）、`zip`（JSZip の `loadAsync`）、`identities(vm)`（読み込んだ拡張の `{id, sha256, execution}`）、`openPanel(vm, request)`（`testRunPanelRequest` をワークスペースのタブとして開き、開けたかを返す）、`navigation(vm)`（`activate(targetId)`、`centerBlock(blockId)`、任意で `workspace()`）。返すもの:
 
 - `connectTestRun(vm)`：エディターのワークスペースが VM につながったときに呼ぶ。`{dispose()}` を返し、これで VM と失敗の印を手放す。
-- `testRunMenuItems(locale)`：実行画面▼メニューに足す項目。`connectTestRun` を呼ぶまでは空。選ぶと `openPanel` で画面を開き、`openPanel` が `false` を返したときは専用の別窓（`tw-plus-test-run`、760×560）で開く。「ブロックを表示」はスプライトを切り替えてそのブロックを中央に出す。
+- `testRunMenuItems(locale)`：実行画面▼メニューに足す項目。`connectTestRun` を呼ぶ前にも項目を返し、その間に選ぶと、つながった時点で画面を開く。選ぶと `openPanel` で画面を開き、`openPanel` が `false` を返したときは専用の別窓（`tw-plus-test-run`、760×560）で開く。「ブロックを表示」はスプライトを切り替えてそのブロックを中央に出す。
 - `runSavedGenerationTests(document, archive, signal)`：保存した SB3 のテストを非表示のフレームで動かし、結果を返す。保存した世代には、編集中のエディターの拡張の承認を持ち込まない。拡張はサンドボックスの中でだけ動き、外で動くのは信頼済みカタログの TurboWarp-Test 拡張だけ。
 
 `./frame-host` の `startTestFrame(options)` は、`window`、`createVM(canvas, policy)`、`identities(vm)`、`catalogURL`、`catalog`（`isTrustedCode(code)` と `isTrustedURLDigest(url, digest)`）、任意で `fetch` と `urls` を受け取る。`createTestFramePolicy(options)` は、テスト用の文書がどの拡張のコードを読んでよいかを決める `policy` を作る。このパッケージ自身の接続は[移管記録](EDITOR-MIGRATION.md)を参照。

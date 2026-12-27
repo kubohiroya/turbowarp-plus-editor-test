@@ -267,15 +267,24 @@ export function createTestRunEditor(ports: TestEditorPorts) {
         void view.refresh();
     };
 
-    /** The run view menu's items (the workbench's `menuItems`). */
-    const testRunMenuItems = (locale: string) => {
-        const vm = editorVm;
-        return vm ? [testRunMenuItem(locale, () => openTestRun(vm, locale))] : [];
-    };
+    /** The language of a view chosen while no editor was connected; it opens when one connects. */
+    let requestedLocale: string | null = null;
+
+    /**
+     * The run view menu's items (the workbench's `menuItems`). The menu can be drawn before the
+     * editor connects and is not drawn again for that, so the item does not depend on it.
+     */
+    const testRunMenuItems = (locale: string) => [testRunMenuItem(locale, () => {
+        if (editorVm) openTestRun(editorVm, locale);
+        else requestedLocale = locale;
+    })];
 
     /** Called when the editor's workspace attaches to its VM. */
     const connectTestRun = (vm: TestEditorVM) => {
         editorVm = vm;
+        const locale = requestedLocale;
+        requestedLocale = null;
+        if (locale !== null) openTestRun(vm, locale);
         return {dispose() {
             if (editorVm === vm) editorVm = null;
             if (failureMarks?.vm === vm) {
