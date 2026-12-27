@@ -53,7 +53,27 @@ test('connection disposal cannot disconnect a newer VM; the panel snapshot keeps
     assert.equal(sent.message.project.byteLength,1);
     view.dispose();
     assert.equal(slot.querySelectorAll('iframe').length,0);active.dispose();
-    assert.deepEqual(f.controller.testRunMenuItems('ja'),[]);
+});
+test('the menu item is there before the editor connects, and opens the view once it has', t=>{
+    const f=fixture();t.after(()=>f.dom.window.close());
+    // The run view menu can be drawn before the workspace attaches, and is not drawn again for that.
+    const [item]=f.controller.testRunMenuItems('ja');
+    assert.equal(item.id,'open-test-run-view');
+    const early=f.controller.connectTestRun(f.vm);
+    assert.equal(f.panel(),undefined,'nothing opens until the item is chosen');
+    early.dispose();
+    item.onSelect();
+    assert.equal(f.panel(),undefined);
+    const connection=f.controller.connectTestRun(f.vm);
+    const panel=f.panel();
+    assert.ok(panel,'the view chosen before the connection opens with it');
+    connection.dispose();
+    f.controller.connectTestRun(f.vm).dispose();
+    assert.equal(f.panel(),panel,'one choice opens the view once');
+    const later=f.controller.connectTestRun(f.vm);
+    item.onSelect();
+    assert.notEqual(f.panel(),panel,'an item drawn early opens the view of the connected editor');
+    later.dispose();
 });
 test('an about:blank popup keeps the Editor origin and rejects other senders', async t=>{
     const popup=new JSDOM('',{url:'about:blank',pretendToBeVisual:true});
